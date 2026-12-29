@@ -1,0 +1,26 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+
+# Frontend
+client/node_modules/
+client/dist/
+
+# Backend
+server/node_modules/
+server/dist/
+
+# Logs
+*.log
+
+# Local files
+.DS_Store
+Thumbs.db
