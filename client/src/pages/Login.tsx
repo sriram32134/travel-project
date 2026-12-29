@@ -1,13 +1,12 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { Eye, EyeOff, Info } from "lucide-react";
+import { Eye, EyeOff, Info, Lock, Phone } from "lucide-react";
 
 import AuthShell from "@/components/auth/AuthShell";
 import GoogleAuthButton from "@/components/auth/GoogleAuthButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 
 const DEMO_LOGIN_MESSAGE =
   "Mobile and password login is currently unavailable. Please continue with Google.";
@@ -28,14 +27,15 @@ export default function Login() {
 
   return (
     <AuthShell
-      title="Log in to Tripp.AI"
-      subtitle="Pick up right where your plans left off."
+      heading="Welcome to AITrip"
+      subtitle="Enter your details to continue planning your trip."
+      activeStep={1}
       footer={
         <>
           Don&apos;t have an account?{" "}
           <Link
             to="/signup"
-            className="font-medium text-neutral-950 underline underline-offset-4 hover:text-neutral-700"
+            className="font-semibold text-[#168BDB] hover:text-[#075A9C] hover:underline"
           >
             Sign up
           </Link>
@@ -44,40 +44,62 @@ export default function Login() {
     >
       <form onSubmit={handleDemoSubmit} className="space-y-4" noValidate>
         <div className="space-y-1.5">
-          <Label htmlFor="login-mobile" className="text-xs font-medium text-neutral-700">
+          <label
+            htmlFor="login-mobile"
+            className="text-xs font-medium text-slate-700"
+          >
             Mobile number
-          </Label>
-          <Input
-            id="login-mobile"
-            type="tel"
-            inputMode="tel"
-            autoComplete="off"
-            placeholder="Enter your mobile number"
-            value={mobile}
-            onChange={(e) => setMobile(e.target.value)}
-            className="h-10 rounded-lg border-neutral-300 bg-white text-sm text-neutral-900 placeholder:text-neutral-400 focus-visible:border-neutral-900 focus-visible:ring-neutral-900/15"
-          />
+          </label>
+          <div className="relative">
+            <Phone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Input
+              id="login-mobile"
+              type="tel"
+              inputMode="tel"
+              autoComplete="off"
+              placeholder="Enter mobile number"
+              value={mobile}
+              onChange={(e) => setMobile(e.target.value)}
+              className="h-11 rounded-lg border-slate-300 bg-white pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:border-[#168BDB] focus-visible:ring-[#168BDB]/25"
+            />
+          </div>
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="login-password" className="text-xs font-medium text-neutral-700">
-            Password
-          </Label>
+          <div className="flex items-center justify-between">
+            <label
+              htmlFor="login-password"
+              className="text-xs font-medium text-slate-700"
+            >
+              Password
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                setGoogleError("");
+                setInfoMessage(DEMO_LOGIN_MESSAGE);
+              }}
+              className="text-xs font-medium text-[#168BDB] transition-colors hover:text-[#075A9C] hover:underline"
+            >
+              Forgot password?
+            </button>
+          </div>
           <div className="relative">
+            <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <Input
               id="login-password"
               type={showPassword ? "text" : "password"}
               autoComplete="off"
-              placeholder="Enter your password"
+              placeholder="Enter password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="h-10 rounded-lg border-neutral-300 bg-white pr-10 text-sm text-neutral-900 placeholder:text-neutral-400 focus-visible:border-neutral-900 focus-visible:ring-neutral-900/15"
+              className="h-11 rounded-lg border-slate-300 bg-white pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:border-[#168BDB] focus-visible:ring-[#168BDB]/25"
             />
             <button
               type="button"
               onClick={() => setShowPassword((prev) => !prev)}
               aria-label={showPassword ? "Hide password" : "Show password"}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-neutral-400 transition-colors hover:text-neutral-700"
+              className="absolute right-3 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 transition-colors hover:text-slate-700"
             >
               {showPassword ? (
                 <EyeOff className="h-4 w-4" />
@@ -91,16 +113,16 @@ export default function Login() {
         {infoMessage && (
           <div
             role="status"
-            className="flex items-start gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2.5 text-xs leading-relaxed text-neutral-700"
+            className="flex items-start gap-2 rounded-lg border border-[#B9E3FF] bg-[#EAF6FF] px-3 py-2.5 text-xs leading-relaxed text-[#075A9C]"
           >
-            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-neutral-500" />
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#168BDB]" />
             <span>{infoMessage}</span>
           </div>
         )}
 
         <Button
           type="submit"
-          className="h-10 w-full rounded-lg bg-neutral-950 text-sm font-medium text-white shadow-none hover:bg-neutral-800"
+          className="h-11 w-full rounded-lg bg-[#168BDB] text-sm font-semibold text-white shadow-[0_4px_14px_rgba(22,139,219,0.28)] transition hover:bg-[#075A9C]"
         >
           Login
         </Button>
@@ -108,16 +130,16 @@ export default function Login() {
 
       {/* Divider */}
       <div className="my-5 flex items-center gap-3">
-        <span className="h-px flex-1 bg-neutral-200" />
-        <span className="text-xs text-neutral-400">or</span>
-        <span className="h-px flex-1 bg-neutral-200" />
+        <span className="h-px flex-1 bg-slate-200" />
+        <span className="text-xs font-medium text-slate-400">or</span>
+        <span className="h-px flex-1 bg-slate-200" />
       </div>
 
-      {/* Existing Firebase + Session Cookie Google Auth */}
-      <GoogleAuthButton onError={setGoogleError} />
+      {/* Existing Firebase + Session Cookie Google Auth (untouched) */}
+      <GoogleAuthButton onError={setGoogleError} label="Sign in with Google" />
 
       {googleError && (
-        <p className="mt-3 text-center text-xs text-red-600" role="alert">
+        <p className="mt-2.5 text-center text-xs text-red-600" role="alert">
           {googleError}
         </p>
       )}

@@ -5,14 +5,13 @@ import { useSelector } from "react-redux";
 import { motion } from "motion/react";
 import India from "@svg-maps/india";
 import {
-    Plane,
-    History,
     ArrowRight,
     Sparkles
 } from "lucide-react";
 import type { RootState } from "../redux/store";
 
 import PageLayout from "@/components/PageLayout";
+import TouristDiscovery from "@/components/TouristDiscovery";
 import { Button } from "@/components/ui/button";
 import { APP_NAME, glass } from "@/lib/helpers";
 
@@ -26,21 +25,6 @@ const cities = [
 ];
 
 const route = "M191 133 Q150 170 186 210 Q80 360 122 512 Q120 580 166 600";
-
-const features = [
-    {
-        title: "Plan a trip",
-        text: "Generate personalized AI travel itineraries based on your budget, dates and interests.",
-        icon: Plane,
-        path: "/plan-trip",
-    },
-    {
-        title: "Previous trips",
-        text: "Explore, revisit and share your saved travel plans in one place.",
-        icon: History,
-        path: "/trips",
-    },
-];
 
 export default function Home() {
     const navigate = useNavigate();
@@ -171,30 +155,8 @@ export default function Home() {
                 </div>
             </section>
 
-            {/* features */}
-            <section className="py-12 sm:py-16">
-                <div className="mx-auto max-w-xl text-center">
-                    <h2 className="text-2xl font-bold sm:text-3xl">Everything for the trip, in one place</h2>
-                    <p className="mt-3 text-slate-600">Pick up where you left off or start something new.</p>
-                </div>
-
-                <div className="mx-auto mt-10 grid max-w-3xl gap-4 sm:grid-cols-2">
-                    {features.map(({ title, text, icon: Icon, path }) => (
-                        <button
-                            key={title}
-                            onClick={() => navigate(path)}
-                            className={`group rounded-2xl p-6 text-left transition hover:-translate-y-1 hover:bg-white/80 ${glass}`}
-                        >
-                            <Icon className="h-6 w-6 text-blue-600" />
-                            <h3 className="mt-4 text-lg font-semibold">{title}</h3>
-                            <p className="mt-1.5 text-sm text-slate-600">{text}</p>
-                            <span className="mt-4 inline-flex items-center gap-1 text-sm font-medium text-blue-600">
-                                Open <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-1" />
-                            </span>
-                        </button>
-                    ))}
-                </div>
-            </section>
+            {/* Tourist Discovery & Nearby Places Search */}
+            <TouristDiscovery />
 
             {/* bottom call to action */}
             <section className="pb-8 pt-4">

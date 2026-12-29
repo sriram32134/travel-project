@@ -9,6 +9,7 @@ import tripRouter from "./routes/trip.route.js";
 import adminRouter from "./routes/admin.route.js";
 import flightRouter from "./routes/flight.route.js";
 import hotelRouter from "./routes/hotel.route.js";
+import placesRouter from "./routes/places.route.js";
 import helmet from "helmet";
 import { apiLimiter } from "./middleware/rateLimit.js";
 import { errorHandler } from "./middleware/errorHandler.js";
@@ -48,6 +49,7 @@ app.use("/api/auth", authRouter);
 app.use("/api/trips", tripRouter);
 app.use("/api/flights", flightRouter);
 app.use("/api/hotels", hotelRouter);
+app.use("/api/places", placesRouter);
 app.use("/api/admin", adminRouter);
 
 // Handle unknown routes

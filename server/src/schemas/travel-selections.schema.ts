@@ -12,6 +12,7 @@ export const searchStatusStateSchema = z.enum([
   "running",
   "completed",
   "empty",
+  "incomplete",
   "failed",
 ]);
 

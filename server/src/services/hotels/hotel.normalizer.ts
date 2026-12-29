@@ -177,8 +177,9 @@ export function normalizeHotelResponse(params: {
   providerName: string;
   requestId: string | null;
   durationMs: number;
+  usedFallbackMarket?: boolean;
 }): HotelSearchResponse {
-  const { payload, input, providerName, requestId, durationMs } = params;
+  const { payload, input, providerName, requestId, durationMs, usedFallbackMarket } = params;
 
   const parsed = rawHotelResponseSchema.safeParse(payload);
   if (!parsed.success) {
@@ -210,13 +211,18 @@ export function normalizeHotelResponse(params: {
   const currency = asString(data.currency) ?? input.currency;
   const warnings: string[] = [];
 
-  if (!input.market && data.market && data.market !== "IN") {
+  if (usedFallbackMarket && data.market) {
+    warnings.push(
+      `Destination market could not be inferred; used fallback market "${data.market}".`
+    );
+  } else if (!input.market && !usedFallbackMarket && data.market && data.market !== "IN") {
     warnings.push(
       `No market was specified; provider defaulted to market "${data.market}".`
     );
   }
 
-  if (data.complete === false) {
+  const isIncomplete = data.complete === false;
+  if (isIncomplete) {
     warnings.push("Provider returned partial hotel results (complete=false).");
   }
 
@@ -252,9 +258,12 @@ export function normalizeHotelResponse(params: {
         .filter((n) => Number.isInteger(n) && n >= 0)
     : [];
 
+  const status: HotelSearchResponse["status"] =
+    hotels.length > 0 ? "ok" : isIncomplete ? "incomplete" : "empty";
+
   return hotelSearchResponseSchema.parse({
     success: true,
-    status: hotels.length > 0 ? "ok" : "empty",
+    status,
     verification: hotels.length > 0 ? "unverified_listing" : "unavailable",
     query: input,
     nights: calculateNights(input.checkInDate, input.checkOutDate),

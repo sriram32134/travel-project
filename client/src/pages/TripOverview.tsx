@@ -35,10 +35,10 @@ import { glass, money, formatDate } from "@/lib/helpers";
 
 const chartColors = ["#2563eb", "#0ea5e9", "#38bdf8", "#6366f1", "#818cf8", "#94a3b8"];
 
-// Approximate geographical boundaries of India
-const INDIA_BOUNDS: L.LatLngBoundsExpression = [
-  [6.5, 68],
-  [37.6, 97.5],
+// Worldwide Leaflet viewport bounds (prevents panning past world edges)
+const WORLD_BOUNDS: L.LatLngBoundsExpression = [
+  [-85, -180],
+  [85, 180],
 ];
 
 
@@ -266,7 +266,7 @@ export default function TripOverview() {
     : (trip.itinerary[selectedDay - 1]?.activities ?? []);
 
   // Skip missing or invalid coordinates before passing them to Leaflet.
-  // Only display valid coordinates within India's bounds
+  // Accept valid global latitude/longitude coordinates.
   const points = activities.filter(
     (a): a is Activity & {
       lat: number;
@@ -276,10 +276,10 @@ export default function TripOverview() {
       typeof a.lng === "number" &&
       Number.isFinite(a.lat) &&
       Number.isFinite(a.lng) &&
-      a.lat >= 6.5 &&
-      a.lat <= 37.6 &&
-      a.lng >= 68 &&
-      a.lng <= 97.5
+      a.lat >= -90 &&
+      a.lat <= 90 &&
+      a.lng >= -180 &&
+      a.lng <= 180
   );
 
   // Convert coordinates into Leaflet format
@@ -730,20 +730,20 @@ Travel more. Plan less.
             <MapContainer
               key={`${trip.id}-${selectedDay}`}
 
-              // Automatically focus on available locations
-              bounds={line.length > 0 ? line : INDIA_BOUNDS}
+              // Automatically fit to itinerary locations worldwide
+              bounds={line.length > 0 ? line : WORLD_BOUNDS}
 
               boundsOptions={{
                 padding: [50, 50],
                 maxZoom: 14,
               }}
 
-              // Restrict map movement
-              maxBounds={INDIA_BOUNDS}
+              // Keep panning within world map edges
+              maxBounds={WORLD_BOUNDS}
               maxBoundsViscosity={1}
 
               // Zoom configuration
-              minZoom={4}
+              minZoom={2}
               maxZoom={19}
               zoomControl={true}
               scrollWheelZoom={true}

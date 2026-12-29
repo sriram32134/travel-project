@@ -18,6 +18,7 @@ export const dataVerificationSchema = z.enum([
 export const resultStatusSchema = z.enum([
   "ok",
   "empty",
+  "incomplete",
   "unavailable",
 ]);
 

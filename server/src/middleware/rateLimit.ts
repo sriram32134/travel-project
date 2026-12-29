@@ -35,3 +35,15 @@ export const authLimiter = rateLimit({
     message: "Too many login attempts.",
   },
 });
+
+// Places discovery search rate limiter
+export const placesLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many destination search requests. Please try again shortly.",
+  },
+});

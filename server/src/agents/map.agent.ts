@@ -12,20 +12,20 @@ const emptyCoordinates = {
   lng: null,
 };
 
-// Check whether coordinates are within India's approximate bounds
-const isValidCoordinates = (
+// Check whether coordinates are valid global latitude/longitude bounds
+export const isValidCoordinates = (
   lat: unknown,
   lng: unknown
-) => {
+): boolean => {
   return (
     typeof lat === "number" &&
     typeof lng === "number" &&
     Number.isFinite(lat) &&
     Number.isFinite(lng) &&
-    lat >= 6.5 &&
-    lat <= 37.6 &&
-    lng >= 68 &&
-    lng <= 97.5
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
   );
 };
 
@@ -45,9 +45,10 @@ const getCoordinates = async (
     return emptyCoordinates;
   }
 
-  // Create a unique Redis cache key
-  const key = `geo:india:${destination}:${place}`
+  // Create a unique global Redis cache key
+  const key = `geo:global:${destination}:${place}`
     .toLowerCase()
+    .replace(/\s+/g, " ")
     .trim();
 
   try {
@@ -67,7 +68,10 @@ const getCoordinates = async (
       ) {
         console.log("Map Cache Hit:", place);
 
-        return coordinates;
+        return {
+          lat: coordinates.lat,
+          lng: coordinates.lng,
+        };
       }
 
       // Delete incorrect cached coordinates
@@ -90,21 +94,27 @@ const getCoordinates = async (
       return emptyCoordinates;
     }
 
+    const coordinates = {
+      lat: result.lat,
+      lng: result.lng,
+    };
+
     // Step 4: Cache valid coordinates for 7 days
     await redis.set(
       key,
-      JSON.stringify(result),
+      JSON.stringify(coordinates),
       "EX",
       604800
     );
 
     console.log("Coordinates found:", {
       place,
-      lat: result.lat,
-      lng: result.lng,
+      country: result.country,
+      lat: coordinates.lat,
+      lng: coordinates.lng,
     });
 
-    return result;
+    return coordinates;
 
   } catch (error) {
 

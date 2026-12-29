@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { useSelector } from "react-redux";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft, Sparkles, Navigation, MapPin, CalendarDays, Users, Wallet, Briefcase, LayoutGrid, PenLine,
   Minus, Plus, PiggyBank, Star, Gem, Umbrella, Mountain, Compass, Leaf, Utensils, ShoppingBag, Landmark,
@@ -62,14 +62,18 @@ function Section({ icon: Icon, title, children }: { icon: LucideIcon; title: str
 
 export default function PlanTrip() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const prefillDestination = searchParams.get("destination")?.trim() || "";
 const { user } = useSelector(
   (state: RootState) => state.auth
 );
 
   // all form values live in one state object
+  // When arriving from a destination card (?destination=City), prefill ONLY
+  // destination and leave departure (origin) empty while preserving other defaults.
   const [form, setForm] = useState({
-    origin: "Delhi",
-    destination: "Goa",
+    origin: prefillDestination ? "" : "Delhi",
+    destination: prefillDestination || "Goa",
     startDate: "2026-12-20",
     endDate: "2026-12-24",
     travellers: 4,
