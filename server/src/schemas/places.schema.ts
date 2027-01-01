@@ -8,6 +8,7 @@ export const placesSearchQuerySchema = z.object({
     .max(120, "Search query is too long"),
   limit: z.coerce.number().int().min(1).max(30).default(12),
   offset: z.coerce.number().int().min(0).max(500).default(0),
+  stateFilter: z.string().trim().min(2).max(80).optional(),
 });
 
 export const discoveredPlaceSchema = z.object({

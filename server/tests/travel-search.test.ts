@@ -13,13 +13,23 @@ import {
   buildFlightSearchUrl,
   createApiShFlightProvider,
 } from "../src/services/flights/flight.provider.js";
-import { FlightService } from "../src/services/flights/flight.service.js";
+import {
+  FlightService,
+  resolveFlightLocationFallback,
+} from "../src/services/flights/flight.service.js";
 import {
   buildHotelSearchUrl,
   createApiShHotelProvider,
 } from "../src/services/hotels/hotel.provider.js";
 import { HotelService } from "../src/services/hotels/hotel.service.js";
 import { TravelProviderError } from "../src/lib/http.js";
+import { allocateTripBudget } from "../src/lib/budget-allocator.js";
+import { interpretWmoCode } from "../src/services/weather/weather.service.js";
+import { transportAlternativeInputSchema } from "../src/services/flights/flight-alternatives.service.js";
+import {
+  rescheduleInputSchema,
+  switchVariantInputSchema,
+} from "../src/schemas/trip.schema.js";
 
 function jsonResponse(
   body: unknown,
@@ -618,6 +628,194 @@ describe("Hotel provider & service (API.SH /skyscanner/v1/hotels)", () => {
         childrenAges: [4, 6],
       }).success,
       false
+    );
+  });
+});
+
+describe("Budget allocation & low-to-high sorting for flights and hotels", () => {
+  it("allocates trip budget across flights, accommodation, food, and activities", () => {
+    const comfort = allocateTripBudget({
+      budget: 40000,
+      nights: 4,
+      hasReturnFlight: true,
+      style: "Comfortable",
+    });
+    assert.equal(comfort.flightBudgetTotal, 20000);
+    assert.equal(comfort.outboundFlightBudget, 10000);
+    assert.equal(comfort.returnFlightBudget, 10000);
+    assert.equal(comfort.hotelBudgetTotal, 11200);
+    assert.equal(comfort.hotelPerNightBudget, 2800);
+    assert.equal(
+      comfort.flightBudgetTotal +
+        comfort.hotelBudgetTotal +
+        comfort.foodBudgetTotal +
+        comfort.activitiesAndLocalBudget,
+      40000
+    );
+
+    const budgetStyle = allocateTripBudget({
+      budget: 20000,
+      nights: 3,
+      hasReturnFlight: true,
+      style: "Budget",
+    });
+    assert.equal(budgetStyle.flightBudgetTotal, 7000);
+    assert.equal(budgetStyle.hotelBudgetTotal, 6000);
+    assert.equal(budgetStyle.hotelPerNightBudget, 2000);
+
+    const sameDay = allocateTripBudget({
+      budget: 10000,
+      nights: 0,
+      hasReturnFlight: false,
+    });
+    assert.equal(sameDay.hotelBudgetTotal, 0);
+    assert.equal(sameDay.flightBudgetTotal, 3500);
+  });
+
+  it("sorts flights low-to-high on CHEAPEST and filters within maxBudget", async () => {
+    const unsortedFlightPayload = {
+      ...sampleFlightPayload,
+      items: [
+        { ...sampleFlightPayload.items[0], token: "exp", price: 20497 },
+        { ...sampleFlightPayload.items[0], token: "cheap", price: 16096 },
+        { ...sampleFlightPayload.items[0], token: "mid", price: 17647 },
+        { ...sampleFlightPayload.items[1], token: "noprice", price: null },
+      ],
+    };
+
+    const provider = createApiShFlightProvider({
+      apiKey: "k",
+      fetchImpl: async () => jsonResponse(unsortedFlightPayload),
+    });
+
+    const filtered = await new FlightService(provider).searchFlights(
+      makeFlightInput({ sort: "CHEAPEST", maxBudget: 18000 })
+    );
+    assert.deepEqual(
+      filtered.options.map((o) => o.price.amount),
+      [16096, 17647]
+    );
+    assert.equal(
+      filtered.warnings.some((w) => w.includes("allocated flight budget")),
+      false
+    );
+
+    const fallback = await new FlightService(provider).searchFlights(
+      makeFlightInput({ sort: "CHEAPEST", maxBudget: 10000 })
+    );
+    assert.deepEqual(
+      fallback.options.map((o) => o.price.amount),
+      [16096, 17647, 20497, null]
+    );
+    assert.ok(fallback.warnings.some((w) => w.includes("allocated flight budget")));
+  });
+
+  it("sorts hotels low-to-high by stay cost and filters within maxBudget", async () => {
+    const unsortedHotelPayload = {
+      ...sampleHotelPayload,
+      hotels: [
+        { ...sampleHotelPayload.hotels[0], id: "h_exp", name: "Luxury", price: 6500, price_type: "per_night" },
+        { ...sampleHotelPayload.hotels[0], id: "h_mid", name: "Mid", price: 3200, price_type: "per_night" },
+        { ...sampleHotelPayload.hotels[0], id: "h_low", name: "Budget", price: 1800, price_type: "per_night" },
+        { ...sampleHotelPayload.hotels[1], id: "h_null", name: "NoPrice", price: null },
+      ],
+    };
+
+    const provider = createApiShHotelProvider({
+      apiKey: "k",
+      fetchImpl: async () => jsonResponse(unsortedHotelPayload),
+    });
+
+    // 4 nights: Budget = 7200, Mid = 12800, Luxury = 26000
+    const filtered = await new HotelService(provider).searchHotels(
+      makeHotelInput({ sort: "price", maxBudget: 14000 })
+    );
+    assert.deepEqual(
+      filtered.hotels.map((h) => h.id),
+      ["h_low", "h_mid"]
+    );
+    assert.equal(filtered.warnings.some((w) => w.includes("allocated stay budget")), false);
+
+    const fallback = await new HotelService(provider).searchHotels(
+      makeHotelInput({ sort: "price", maxBudget: 5000 })
+    );
+    assert.deepEqual(
+      fallback.hotels.map((h) => h.id),
+      ["h_low", "h_mid", "h_exp", "h_null"]
+    );
+    assert.ok(fallback.warnings.some((w) => w.includes("allocated stay budget")));
+  });
+
+  it("falls back to nearest airport IATA code for non-airport destinations", async () => {
+    assert.equal(resolveFlightLocationFallback("Rishikesh"), "DED");
+    assert.equal(resolveFlightLocationFallback("Ooty, Tamil Nadu"), "CJB");
+    assert.equal(resolveFlightLocationFallback("DEL"), null);
+
+    const seenTo: string[] = [];
+    const provider = createApiShFlightProvider({
+      apiKey: "k",
+      fetchImpl: async (url) => {
+        const parsed = new URL(String(url));
+        const to = parsed.searchParams.get("to") ?? "";
+        seenTo.push(to);
+        if (to === "Ooty, Tamil Nadu") {
+          return jsonResponse(
+            { success: false, error: 'no airport or city matches "Ooty, Tamil Nadu"' },
+            { status: 404 }
+          );
+        }
+        return jsonResponse(sampleFlightPayload);
+      },
+    });
+
+    const res = await new FlightService(provider).searchFlights(
+      makeFlightInput({ origin: "Delhi", destination: "Ooty, Tamil Nadu" })
+    );
+    assert.deepEqual(seenTo, ["Ooty, Tamil Nadu", "CJB"]);
+    assert.equal(res.status, "ok");
+    assert.ok(res.warnings.some((w) => w.includes("nearest airport (CJB)")));
+  });
+
+  it("proactively resolves city names like Goa to GOI instead of Genoa (GOA)", async () => {
+    let seenFrom = "";
+    let seenTo = "";
+    const provider = createApiShFlightProvider({
+      apiKey: "k",
+      fetchImpl: async (url) => {
+        const parsed = new URL(String(url));
+        seenFrom = parsed.searchParams.get("from") ?? "";
+        seenTo = parsed.searchParams.get("to") ?? "";
+        return jsonResponse(sampleFlightPayload);
+      },
+    });
+
+    const res = await new FlightService(provider).searchFlights(
+      makeFlightInput({ origin: "Delhi", destination: "Goa" })
+    );
+    assert.equal(seenFrom, "DEL");
+    assert.equal(seenTo, "GOI");
+    assert.equal(res.status, "ok");
+  });
+
+  it("interprets WMO weather codes and validates reschedule, variant, and alternative schemas", () => {
+    assert.deepEqual(interpretWmoCode(0), { condition: "Clear sky", severity: "clear" });
+    assert.deepEqual(interpretWmoCode(63), { condition: "Rain", severity: "rain" });
+    assert.deepEqual(interpretWmoCode(95), { condition: "Thunderstorm", severity: "storm" });
+
+    assert.equal(switchVariantInputSchema.safeParse({ variantId: "budget" }).success, true);
+    assert.equal(switchVariantInputSchema.safeParse({ variantId: "invalid" }).success, false);
+    assert.equal(
+      rescheduleInputSchema.safeParse({ flightDelayHours: 4, weatherInterruption: true }).success,
+      true
+    );
+    assert.equal(
+      transportAlternativeInputSchema.safeParse({
+        origin: "Visakhapatnam",
+        destination: "Araku",
+        departureDate: "2027-01-10",
+        passengers: 2,
+      }).success,
+      true
     );
   });
 });

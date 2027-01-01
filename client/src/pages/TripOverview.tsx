@@ -10,23 +10,33 @@ import "leaflet/dist/leaflet.css";
 import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import {
   ArrowLeft, Wallet, Receipt, PiggyBank, User, CalendarDays, Users, Clock, Phone,
-  TriangleAlert, ExternalLink, PackageOpen,
+  TriangleAlert, ExternalLink, PackageOpen, FileDown, CloudRain, Sun, RefreshCw, Loader2, Layers,
 } from "lucide-react";
 
 import type {
   Trip,
   Activity,
   TravelPackage,
+  ItineraryVariantId,
+  TripWeatherReport,
 } from "@/types/trip";
 
 import PageLayout from "@/components/PageLayout";
 import Img from "@/components/img";
 import FlightsHotelsTab from "@/components/FlightsHotelsTab";
 import { calculateProjectedBudget } from "@/lib/travelBudget";
+import {
+  getTripWeatherApi,
+  rescheduleTripApi,
+  switchTripVariantApi,
+} from "@/lib/travelApi";
+import { downloadCompleteTripPdf } from "@/lib/tripPdf";
 import { createEmptyTravelSelections } from "@/types/travel";
 import type { TripTravelSelections } from "@/types/travel";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "@/components/ui/accordion";
@@ -109,6 +119,73 @@ export default function TripOverview() {
   const [packagesLoading, setPackagesLoading] = useState(true);
   const [packagesError, setPackagesError] = useState("");
   const [packageRetry, setPackageRetry] = useState(0);
+
+  // 3-variant switcher, real-time weather & rescheduling state
+  const [switchingVariant, setSwitchingVariant] = useState<ItineraryVariantId | null>(null);
+  const [weatherReport, setWeatherReport] = useState<TripWeatherReport | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [delayHours, setDelayHours] = useState(0);
+  const [adaptWeather, setAdaptWeather] = useState(true);
+  const [customDisruptionNote, setCustomDisruptionNote] = useState("");
+  const [rescheduling, setRescheduling] = useState(false);
+  const [rescheduleError, setRescheduleError] = useState("");
+
+  useEffect(() => {
+    if (!id) return;
+    const controller = new AbortController();
+    setWeatherLoading(true);
+    getTripWeatherApi(id, controller.signal)
+      .then((report) => {
+        if (!controller.signal.aborted) {
+          setWeatherReport(report);
+        }
+      })
+      .catch(() => {
+        // Weather is optional enrichment; ignore transient errors on initial load
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setWeatherLoading(false);
+      });
+    return () => controller.abort();
+  }, [id]);
+
+  const handleSelectVariant = async (variantId: ItineraryVariantId) => {
+    if (!trip || switchingVariant || (trip.activeVariantId ?? "balanced") === variantId) {
+      return;
+    }
+    setSwitchingVariant(variantId);
+    try {
+      const updated = await switchTripVariantApi(trip.id, variantId);
+      setTrip(updated);
+    } catch (err) {
+      console.error("Failed to switch variant:", err);
+    } finally {
+      setSwitchingVariant(null);
+    }
+  };
+
+  const handleReschedule = async () => {
+    if (!trip || rescheduling) return;
+    setRescheduling(true);
+    setRescheduleError("");
+    try {
+      const result = await rescheduleTripApi(trip.id, {
+        flightDelayHours: Math.max(0, Number(delayHours) || 0),
+        weatherInterruption: adaptWeather,
+        customNote: customDisruptionNote.trim() || undefined,
+      });
+      setTrip(result.trip);
+      setWeatherReport(result.weather);
+    } catch (err) {
+      setRescheduleError(
+        axios.isAxiosError(err)
+          ? err.response?.data?.message || "Failed to reschedule trip."
+          : "Failed to reschedule trip."
+      );
+    } finally {
+      setRescheduling(false);
+    }
+  };
 
   // Fetch packages once per trip, independently of the trip details.
   useEffect(() => {
@@ -403,13 +480,25 @@ Travel more. Plan less.
           <ArrowLeft className="h-4 w-4" /> Back to My Trips
         </button>
 
-        <Button
-          onClick={shareOnWhatsApp}
-          className="gap-2 bg-[#25D366] text-white hover:bg-[#1ebe5d]"
-        >
-          <FaWhatsapp className="h-5 w-5" />
-          Share Trip
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={() =>
+              downloadCompleteTripPdf({ trip, selections: travelSelections })
+            }
+            className="gap-2 bg-white/80 text-blue-700 hover:bg-white"
+          >
+            <FileDown className="h-4 w-4" />
+            Download PDF
+          </Button>
+          <Button
+            onClick={shareOnWhatsApp}
+            className="gap-2 bg-[#25D366] text-white hover:bg-[#1ebe5d]"
+          >
+            <FaWhatsapp className="h-5 w-5" />
+            Share Trip
+          </Button>
+        </div>
       </div>
 
 
@@ -481,9 +570,55 @@ Travel more. Plan less.
           </div>
 
           <div className="grid gap-3 sm:grid-cols-3">
-            {trip.itinerary.slice(0, 3).map((d) => (
-              <Img key={d.day} src={d.activities[0]?.imageUrl || trip.coverImage} className="h-36 w-full rounded-2xl" />
-            ))}
+            {(() => {
+              const nonAttractionRe = /\b(airport|check[- ]?in|check[- ]?out|breakfast|lunch|dinner|restaurant|cafe|rest|departure|arrival)\b/i;
+              const allActivities = trip.itinerary.flatMap((d) => d.activities);
+              const attractionNames = trip.attractions.map((a) => a.toLowerCase());
+              const scored = allActivities
+                .filter((a) => a.imageUrl && !nonAttractionRe.test(a.placeName))
+                .sort((a, b) => {
+                  const aMatch = attractionNames.some((n) =>
+                    n.includes(a.placeName.toLowerCase()) ||
+                    a.placeName.toLowerCase().includes(n)
+                  )
+                    ? 1
+                    : 0;
+                  const bMatch = attractionNames.some((n) =>
+                    n.includes(b.placeName.toLowerCase()) ||
+                    b.placeName.toLowerCase().includes(n)
+                  )
+                    ? 1
+                    : 0;
+                  return bMatch - aMatch;
+                });
+
+              const seenUrls = new Set<string>();
+              const gallery: Activity[] = [];
+              for (const act of [...scored, ...allActivities]) {
+                if (gallery.length >= 3) break;
+                const url = act.imageUrl || trip.coverImage;
+                if (!url || seenUrls.has(url)) continue;
+                seenUrls.add(url);
+                gallery.push(act);
+              }
+
+              return gallery.map((act) => (
+                <div
+                  key={`${act.placeName}-${act.time}`}
+                  className="relative overflow-hidden rounded-2xl"
+                >
+                  <Img
+                    src={act.imageUrl || trip.coverImage}
+                    className="h-36 w-full"
+                  />
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/75 via-slate-950/30 to-transparent px-3 py-2">
+                    <p className="truncate text-xs font-medium text-white">
+                      {act.placeName}
+                    </p>
+                  </div>
+                </div>
+              ));
+            })()}
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -508,10 +643,192 @@ Travel more. Plan less.
         </TabsContent>
 
         {/* ---------- Itinerary ---------- */}
-        <TabsContent value="itinerary" className={`mt-4 rounded-3xl p-5 sm:p-8 ${glass}`}>
+        <TabsContent value="itinerary" className={`mt-4 space-y-5 rounded-3xl p-5 sm:p-8 ${glass}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xl font-semibold">Day-wise itinerary</h2>
-            <span className="text-sm text-slate-500">{trip.days} Days / {trip.nights} Nights</span>
+            <div>
+              <h2 className="text-xl font-semibold">Day-wise itinerary</h2>
+              {trip.rescheduleInfo && (
+                <p className="mt-0.5 text-xs font-medium text-amber-700">
+                  Rescheduled: {trip.rescheduleInfo.reason}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-sm text-slate-500">{trip.days} Days / {trip.nights} Nights</span>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  downloadCompleteTripPdf({ trip, selections: travelSelections })
+                }
+                className="gap-1.5 bg-white/80"
+              >
+                <FileDown className="h-3.5 w-3.5" /> PDF
+              </Button>
+            </div>
+          </div>
+
+          {/* 3 Itinerary Variants Selector */}
+          {trip.variants && trip.variants.length > 0 && (
+            <div className="space-y-2 rounded-2xl border border-blue-200/70 bg-blue-50/50 p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Layers className="h-4 w-4 text-blue-600" />
+                Choose Itinerary Type ({trip.variants.length} generated options)
+              </div>
+              <div className="grid gap-3 md:grid-cols-3">
+                {trip.variants.map((variant) => {
+                  const isActive = (trip.activeVariantId ?? "balanced") === variant.id;
+                  return (
+                    <button
+                      key={variant.id}
+                      type="button"
+                      disabled={switchingVariant !== null}
+                      onClick={() => handleSelectVariant(variant.id)}
+                      className={`rounded-xl border p-3 text-left transition ${
+                        isActive
+                          ? "border-blue-600 bg-white ring-1 ring-blue-500/30"
+                          : "border-white/80 bg-white/70 hover:border-blue-300"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900 text-sm">
+                          {variant.label}
+                        </span>
+                        {switchingVariant === variant.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                        ) : isActive ? (
+                          <Badge className="bg-blue-600 text-[10px] text-white">Active</Badge>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-xs font-semibold text-blue-700">
+                        Est. {money(variant.estimated)}
+                      </p>
+                      <p className="mt-1 text-[11px] leading-snug text-slate-600">
+                        {variant.tagline}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Real-Time Weather & Automatic Rescheduling */}
+          <div className="space-y-3 rounded-2xl border border-slate-200/80 bg-white/70 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {weatherReport?.hasWeatherDisruption ? (
+                  <CloudRain className="h-4 w-4 text-amber-600" />
+                ) : (
+                  <Sun className="h-4 w-4 text-amber-500" />
+                )}
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Live Weather &amp; Smart Disruption Rescheduling
+                </h3>
+              </div>
+              {weatherLoading ? (
+                <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking live weather...
+                </span>
+              ) : weatherReport?.current.temperatureC !== null && weatherReport ? (
+                <span className="text-xs font-medium text-slate-700">
+                  Now in {weatherReport.resolvedLocation}:{" "}
+                  {Math.round(weatherReport.current.temperatureC)}°C ·{" "}
+                  {weatherReport.current.condition}
+                </span>
+              ) : null}
+            </div>
+
+            {weatherReport && weatherReport.days.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {weatherReport.days.map((wd) => (
+                  <div
+                    key={wd.date}
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                      wd.severity === "storm" || wd.severity === "rain"
+                        ? "border-amber-300 bg-amber-50 text-amber-900"
+                        : "border-slate-200 bg-white text-slate-700"
+                    }`}
+                  >
+                    <span className="font-semibold">{formatDate(wd.date)}</span>:{" "}
+                    {wd.condition}
+                    {wd.tempMaxC !== null ? ` (${Math.round(wd.tempMaxC)}°C)` : ""}
+                    {wd.precipitationProb !== null && wd.precipitationProb >= 40
+                      ? ` · ${wd.precipitationProb}% rain`
+                      : ""}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {weatherReport?.hasWeatherDisruption && (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+                <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Weather alert detected on {weatherReport.disruptedDates.join(", ")}. You can reschedule below to swap outdoor stops to clear days within the same budget.
+                </span>
+              </div>
+            )}
+
+            <div className="grid gap-3 pt-1 sm:grid-cols-[10rem_1fr_auto] sm:items-end">
+              <div className="space-y-1">
+                <Label htmlFor="delay-hours" className="text-xs">
+                  Flight delay (hours)
+                </Label>
+                <Input
+                  id="delay-hours"
+                  type="number"
+                  min={0}
+                  max={48}
+                  value={delayHours}
+                  onChange={(e) => setDelayHours(Number(e.target.value))}
+                  className="h-9 bg-white text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="disruption-note" className="text-xs">
+                  Weather / delay note (optional)
+                </Label>
+                <Input
+                  id="disruption-note"
+                  placeholder="e.g. Heavy rain expected Day 2 afternoon"
+                  value={customDisruptionNote}
+                  onChange={(e) => setCustomDisruptionNote(e.target.value)}
+                  className="h-9 bg-white text-sm"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-1.5 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={adaptWeather}
+                    onChange={(e) => setAdaptWeather(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  Use live weather
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={rescheduling}
+                  onClick={handleReschedule}
+                  className="gap-1.5 bg-blue-600 text-white hover:bg-blue-700"
+                >
+                  {rescheduling ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  {rescheduling ? "Rescheduling..." : "Reschedule (Same Budget)"}
+                </Button>
+              </div>
+            </div>
+
+            {rescheduleError && (
+              <p className="text-xs text-red-600" role="alert">
+                {rescheduleError}
+              </p>
+            )}
           </div>
 
           <Accordion defaultValue={["day-1"]} className="mt-4 space-y-3">

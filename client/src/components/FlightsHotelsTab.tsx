@@ -12,11 +12,14 @@ import {
   Loader2,
   TriangleAlert,
   Info,
+  FileDown,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { formatDate, glass } from "@/lib/helpers";
+import { formatDate, glass, money } from "@/lib/helpers";
+import { allocateTravelBudget, calculateProjectedBudget } from "@/lib/travelBudget";
+import { downloadCompleteTripPdf } from "@/lib/tripPdf";
 import {
   saveTripTravelSelections,
   searchAllTravelOptions,
@@ -99,6 +102,10 @@ function FlightCard({
 }) {
   const firstLeg = flight.segments[0]?.legs[0];
   const flightNumber = firstLeg?.flightNumber;
+  const layoverAirports = (flight.segments[0]?.legs ?? [])
+    .slice(0, -1)
+    .map((l) => l.toCode)
+    .filter((code): code is string => Boolean(code));
 
   return (
     <div
@@ -161,6 +168,7 @@ function FlightCard({
             <div className="my-1 h-px bg-slate-200" />
             <p className="text-[11px] text-slate-500">
               {formatStops(flight.stops)}
+              {layoverAirports.length > 0 ? ` via ${layoverAirports.join(", ")}` : ""}
             </p>
           </div>
 
@@ -428,13 +436,85 @@ function FlightSection({
         </div>
       )}
 
-      {snapshot.options.length === 0 && snapshot.status !== "failed" && (
+      {snapshot.warnings.length > 0 && (
+        <div className="space-y-1.5">
+          {snapshot.warnings.map((warning) => (
+            <div
+              key={warning}
+              className="flex items-start gap-2 rounded-xl border border-amber-200/80 bg-amber-50/80 p-2.5 text-xs text-amber-800"
+            >
+              <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{warning}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {snapshot.options.length === 0 &&
+        (!snapshot.alternatives || snapshot.alternatives.length === 0) &&
+        snapshot.status !== "failed" && (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white/50 p-5 text-center text-sm text-slate-500">
           {snapshot.status === "idle"
             ? "No search has been run yet. Click \"Refresh options\" to search live flights."
             : "No available flight options were returned for this route and date."}
         </div>
       )}
+
+      {snapshot.options.length === 0 &&
+        snapshot.alternatives &&
+        snapshot.alternatives.length > 0 && (
+          <div className="space-y-3 rounded-2xl border border-blue-200/80 bg-blue-50/60 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-semibold text-blue-900">
+                  AI-Suggested Alternative Transport (No Direct/Connecting Flights)
+                </p>
+                <p className="text-xs text-blue-700">
+                  Recommended rail, bus, cab, or nearest-hub options ordered low to high within budget.
+                </p>
+              </div>
+              <Badge variant="secondary" className="text-[11px]">
+                AI Suggested
+              </Badge>
+            </div>
+            <div className="grid gap-3 md:grid-cols-2">
+              {snapshot.alternatives.map((alt) => (
+                <div
+                  key={alt.id}
+                  className="rounded-xl border border-white bg-white/85 p-3.5 space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-slate-900 text-sm">
+                        {alt.title}
+                      </p>
+                      <p className="text-xs text-slate-500">{alt.route}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="font-bold text-blue-700 text-sm">
+                        {money(alt.estimatedTotalCostInr)}
+                      </p>
+                      <Badge
+                        variant="secondary"
+                        className={`mt-0.5 text-[10px] ${
+                          alt.withinBudget
+                            ? "bg-emerald-100 text-emerald-700"
+                            : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {alt.withinBudget ? "Within budget" : "Exceeds leg cap"}
+                      </Badge>
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-600">{alt.notes}</p>
+                  <p className="flex items-center gap-1 text-[11px] text-slate-500">
+                    <Clock className="h-3 w-3" /> {alt.durationText} · Mode: {alt.mode.replace("_", " ")}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
       {snapshot.options.length > 0 && (
         <div className="grid gap-4 md:grid-cols-2">
@@ -464,6 +544,14 @@ export default function FlightsHotelsTab({
   const [actionError, setActionError] = useState("");
 
   const nights = selections.hotels.nights ?? Math.max(1, trip.nights);
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const isPastTrip = trip.startDate < todayStr;
+  const allocation = allocateTravelBudget({
+    budget: trip.budget,
+    nights: Math.max(0, trip.nights),
+    hasReturnFlight: trip.endDate > trip.startDate,
+    style: trip.style,
+  });
 
   const persist = async (next: TripTravelSelections) => {
     const previous = selections;
@@ -491,6 +579,8 @@ export default function FlightsHotelsTab({
         startDate: trip.startDate,
         endDate: trip.endDate,
         travellers: trip.travellers,
+        budget: trip.budget,
+        style: trip.style,
       });
 
       // Preserve existing selection IDs only if those exact offers still exist
@@ -563,13 +653,23 @@ export default function FlightsHotelsTab({
         </div>
       )}
 
+      {isPastTrip && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            This trip&apos;s travel dates ({formatDate(trip.startDate)} – {formatDate(trip.endDate)}) are in the past, so live flight and hotel search quotes are unavailable. Plan a new trip with upcoming dates to view live fares.
+          </span>
+        </div>
+      )}
+
       {/* Section A: Flights */}
       <section className={`space-y-6 rounded-3xl p-5 sm:p-8 ${glass}`}>
         <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200/70 pb-3">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">Flights</h2>
             <p className="text-xs text-slate-500">
-              Searched as independent one-way offers via API.SH Booking.com for{" "}
+              Sorted low to high · Allocated flight budget: {money(allocation.flightsTotal)} (
+              {Math.round(allocation.flightShare * 100)}% of {money(trip.budget)}) for{" "}
               {trip.travellers} traveller{trip.travellers === 1 ? "" : "s"}.
             </p>
           </div>
@@ -615,9 +715,11 @@ export default function FlightsHotelsTab({
               Hotels
             </h2>
             <p className="text-xs text-slate-500">
-              {trip.destination} · Check-in {formatDate(trip.startDate)} → Check-out{" "}
-              {formatDate(trip.endDate)} ({nights} night{nights === 1 ? "" : "s"}) ·{" "}
-              {trip.travellers} guest{trip.travellers === 1 ? "" : "s"}, 1 room
+              Sorted low to high · Allocated stay budget: {money(allocation.hotelTotal)} total (
+              {money(allocation.hotelPerNightMax)}/night) · {trip.destination} · Check-in{" "}
+              {formatDate(trip.startDate)} → Check-out {formatDate(trip.endDate)} ({nights}{" "}
+              night{nights === 1 ? "" : "s"}) · {trip.travellers} guest
+              {trip.travellers === 1 ? "" : "s"}, 1 room
             </p>
           </div>
 
@@ -650,6 +752,20 @@ export default function FlightsHotelsTab({
           </div>
         )}
 
+        {base.hotels.warnings.length > 0 && (
+          <div className="space-y-1.5">
+            {base.hotels.warnings.map((warning) => (
+              <div
+                key={warning}
+                className="flex items-start gap-2 rounded-xl border border-amber-200/80 bg-amber-50/80 p-2.5 text-xs text-amber-800"
+              >
+                <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{warning}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
         {base.hotels.options.length === 0 && base.hotels.status !== "failed" && (
           <div className="rounded-xl border border-dashed border-slate-300 bg-white/50 p-5 text-center text-sm text-slate-500">
             {base.hotels.status === "idle"
@@ -674,6 +790,50 @@ export default function FlightsHotelsTab({
           </div>
         )}
       </section>
+
+      {/* Complete Trip Ticket & Single PDF Download */}
+      {(() => {
+        const projected = calculateProjectedBudget(trip, base);
+        const hasTickets =
+          Boolean(base.selectedOutboundId) ||
+          Boolean(base.selectedReturnId) ||
+          Boolean(base.selectedHotelId);
+        return (
+          <section
+            className={`rounded-3xl border p-5 sm:p-6 ${
+              hasTickets
+                ? "border-emerald-200 bg-emerald-50/75"
+                : `${glass}`
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h3 className="text-base font-semibold text-slate-900">
+                  {hasTickets
+                    ? "Your Complete Trip Ticket & Itinerary Pass is Ready"
+                    : "Download Complete Trip, Budget & Ticket PDF"}
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Generates a single PDF containing your{" "}
+                  {projected.outboundFlight.selected ? "selected outbound flight, " : ""}
+                  {projected.returnFlight.selected ? "return flight, " : ""}
+                  {projected.hotel.selected ? "selected hotel voucher, " : ""}
+                  complete budget breakdown ({money(projected.projectedTotal)}), and full day-by-day itinerary.
+                </p>
+              </div>
+
+              <Button
+                type="button"
+                onClick={() => downloadCompleteTripPdf({ trip, selections: base })}
+                className="gap-2 bg-blue-600 text-white hover:bg-blue-700"
+              >
+                <FileDown className="h-4 w-4" />
+                Download Ticket &amp; Itinerary PDF
+              </Button>
+            </div>
+          </section>
+        );
+      })()}
     </div>
   );
 }

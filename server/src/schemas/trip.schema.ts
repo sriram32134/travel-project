@@ -19,3 +19,15 @@ export const tripInputSchema = z.object({
 );
 
 export type TripInput = z.infer<typeof tripInputSchema>;
+
+export const switchVariantInputSchema = z.object({
+  variantId: z.enum(["budget", "balanced", "relaxed"]),
+});
+
+export const rescheduleInputSchema = z.object({
+  flightDelayHours: z.number().min(0).max(48).default(0),
+  weatherInterruption: z.boolean().default(true),
+  customNote: z.string().trim().max(300).optional(),
+});
+
+export type RescheduleRequestInput = z.infer<typeof rescheduleInputSchema>;

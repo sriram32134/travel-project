@@ -1,6 +1,18 @@
 import { tripGraph } from "../graph/trip.graph.js";
-import type { TripInput } from "../schemas/trip.schema.js";
+import type {
+  RescheduleRequestInput,
+  TripInput,
+} from "../schemas/trip.schema.js";
 import type { TripTravelSelections } from "../schemas/travel-selections.schema.js";
+import type { ResearchData } from "../schemas/research.schema.js";
+import type { MapData } from "../schemas/map.schema.js";
+import {
+  generateItineraryVariants,
+  type TripItineraryVariant,
+  type VariantId,
+} from "../agents/variants.agent.js";
+import { rescheduleTripItinerary } from "../agents/reschedule.agent.js";
+import { getTripWeatherReport } from "./weather/weather.service.js";
 import { prisma } from "../config/prisma.js";
 import type { Prisma, Trip } from "../generated/prisma/client.js";
 
@@ -11,16 +23,25 @@ export const generateTrip = async (
 
   console.log("Starting trip generation");
 
-  // 1. Execute all AI agents using LangGraph
+  // 1. Execute primary 5-agent LangGraph workflow
   const result = await tripGraph.invoke({
     input,
   });
 
-  // 2. Combine generated data
+  // 2. Generate 3 itinerary variants (Budget Saver, Balanced Explorer, Relaxed & Scenic)
+  const variants = await generateItineraryVariants(
+    input,
+    result.research,
+    result.map
+  );
+
+  // 3. Combine generated data
   const tripData = {
     ...result.research,
     ...result.itinerary,
     ...result.map,
+    variants,
+    activeVariantId: "balanced" as VariantId,
   };
 
   // 3. Save trip in PostgreSQL
@@ -42,7 +63,7 @@ export const generateTrip = async (
         notes: input.notes ?? "",
       },
 
-      itinerary: tripData,
+      itinerary: tripData as unknown as Prisma.InputJsonValue,
 
       userId,
     },
@@ -64,6 +85,7 @@ export const generateTrip = async (
     travellers: trip.travellers,
     budget: Number(trip.budget),
     currency: trip.currency,
+    style: input.style,
 
     createdAt: trip.createdAt.toISOString(),
   };
@@ -84,6 +106,19 @@ const formatTrip = (trip: Trip) => {
     throw new Error("Invalid saved trip data");
   }
 
+  const prefs =
+    trip.preferences &&
+    typeof trip.preferences === "object" &&
+    !Array.isArray(trip.preferences)
+      ? (trip.preferences as Record<string, unknown>)
+      : {};
+  const style =
+    prefs.style === "Budget" ||
+    prefs.style === "Comfortable" ||
+    prefs.style === "Luxury"
+      ? prefs.style
+      : undefined;
+
   return {
     ...tripData,
 
@@ -101,6 +136,7 @@ const formatTrip = (trip: Trip) => {
     budget: Number(trip.budget),
 
     currency: trip.currency,
+    style,
     createdAt: trip.createdAt.toISOString(),
   };
 };
@@ -279,4 +315,198 @@ export const getMatchingPackages = async (
       (a, b) => a.totalPrice - b.totalPrice
     );
 
+};
+
+export const switchTripVariant = async (
+  tripId: string,
+  userId: string,
+  variantId: VariantId
+) => {
+  const trip = await prisma.trip.findFirst({
+    where: { id: tripId, userId },
+  });
+  if (!trip) return null;
+
+  const existingData =
+    trip.itinerary &&
+    typeof trip.itinerary === "object" &&
+    !Array.isArray(trip.itinerary)
+      ? (trip.itinerary as Record<string, unknown>)
+      : {};
+
+  const variants = Array.isArray(existingData.variants)
+    ? (existingData.variants as TripItineraryVariant[])
+    : [];
+  const target = variants.find((v) => v.id === variantId);
+  if (!target) {
+    throw new Error(`Itinerary variant "${variantId}" not found for this trip`);
+  }
+
+  const updated = await prisma.trip.update({
+    where: { id: trip.id },
+    data: {
+      itinerary: {
+        ...existingData,
+        activeVariantId: target.id,
+        estimated: target.estimated,
+        budgetBreakdown: target.budgetBreakdown,
+        itinerary: target.itinerary,
+      } as unknown as Prisma.InputJsonValue,
+    },
+  });
+
+  return formatTrip(updated);
+};
+
+export const getTripWeather = async (tripId: string, userId: string) => {
+  const trip = await prisma.trip.findFirst({
+    where: { id: tripId, userId },
+  });
+  if (!trip) return null;
+
+  const existingData =
+    trip.itinerary &&
+    typeof trip.itinerary === "object" &&
+    !Array.isArray(trip.itinerary)
+      ? (trip.itinerary as Record<string, unknown>)
+      : {};
+
+  const itinerary = Array.isArray(existingData.itinerary)
+    ? (existingData.itinerary as MapData["itinerary"])
+    : [];
+  const firstPoint = itinerary
+    .flatMap((d) => d.activities ?? [])
+    .find((a) => typeof a.lat === "number" && typeof a.lng === "number");
+
+  return getTripWeatherReport({
+    destination: trip.destination,
+    startDate: trip.startDate.toISOString().slice(0, 10),
+    endDate: trip.endDate.toISOString().slice(0, 10),
+    fallbackCoords:
+      firstPoint && firstPoint.lat !== null && firstPoint.lng !== null
+        ? { lat: firstPoint.lat, lng: firstPoint.lng }
+        : null,
+  });
+};
+
+export const rescheduleTrip = async (
+  tripId: string,
+  userId: string,
+  request: RescheduleRequestInput
+) => {
+  const trip = await prisma.trip.findFirst({
+    where: { id: tripId, userId },
+  });
+  if (!trip) return null;
+
+  const existingData =
+    trip.itinerary &&
+    typeof trip.itinerary === "object" &&
+    !Array.isArray(trip.itinerary)
+      ? (trip.itinerary as Record<string, unknown>)
+      : {};
+
+  const prefs =
+    trip.preferences &&
+    typeof trip.preferences === "object" &&
+    !Array.isArray(trip.preferences)
+      ? (trip.preferences as Record<string, unknown>)
+      : {};
+
+  const style =
+    prefs.style === "Budget" ||
+    prefs.style === "Comfortable" ||
+    prefs.style === "Luxury"
+      ? prefs.style
+      : "Comfortable";
+
+  const tripInput: TripInput = {
+    origin: trip.origin,
+    destination: trip.destination,
+    startDate: trip.startDate.toISOString().slice(0, 10),
+    endDate: trip.endDate.toISOString().slice(0, 10),
+    travellers: trip.travellers,
+    budget: Number(trip.budget),
+    style,
+    interests: Array.isArray(prefs.interests)
+      ? prefs.interests.filter((x): x is string => typeof x === "string")
+      : [],
+    notes: typeof prefs.notes === "string" ? prefs.notes : "",
+  };
+
+  const research: ResearchData = {
+    summary: typeof existingData.summary === "string" ? existingData.summary : "",
+    highlights: Array.isArray(existingData.highlights)
+      ? (existingData.highlights as string[])
+      : [],
+    attractions: Array.isArray(existingData.attractions)
+      ? (existingData.attractions as string[])
+      : [],
+    stays: Array.isArray(existingData.stays)
+      ? (existingData.stays as string[])
+      : [],
+    food: Array.isArray(existingData.food)
+      ? (existingData.food as string[])
+      : [],
+    transport: Array.isArray(existingData.transport)
+      ? (existingData.transport as string[])
+      : [],
+    tips: Array.isArray(existingData.tips)
+      ? (existingData.tips as string[])
+      : [],
+    sources: Array.isArray(existingData.sources)
+      ? (existingData.sources as ResearchData["sources"])
+      : [],
+  };
+
+  const currentItinerary = Array.isArray(existingData.itinerary)
+    ? (existingData.itinerary as MapData["itinerary"])
+    : [];
+
+  const rescheduled = await rescheduleTripItinerary({
+    tripInput,
+    research,
+    currentItinerary,
+    request,
+  });
+
+  const activeVariantId =
+    existingData.activeVariantId === "budget" ||
+    existingData.activeVariantId === "relaxed"
+      ? existingData.activeVariantId
+      : ("balanced" as VariantId);
+
+  const existingVariants = Array.isArray(existingData.variants)
+    ? (existingData.variants as TripItineraryVariant[])
+    : [];
+
+  const updatedVariants = existingVariants.map((variant) =>
+    variant.id === activeVariantId
+      ? {
+          ...variant,
+          estimated: rescheduled.estimated,
+          budgetBreakdown: rescheduled.budgetBreakdown,
+          itinerary: rescheduled.itinerary,
+        }
+      : variant
+  );
+
+  const updated = await prisma.trip.update({
+    where: { id: trip.id },
+    data: {
+      itinerary: {
+        ...existingData,
+        estimated: rescheduled.estimated,
+        budgetBreakdown: rescheduled.budgetBreakdown,
+        itinerary: rescheduled.itinerary,
+        ...(updatedVariants.length > 0 ? { variants: updatedVariants } : {}),
+        rescheduleInfo: rescheduled.rescheduleInfo,
+      } as unknown as Prisma.InputJsonValue,
+    },
+  });
+
+  return {
+    trip: formatTrip(updated),
+    weather: rescheduled.weather,
+  };
 };

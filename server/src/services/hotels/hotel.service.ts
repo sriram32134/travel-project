@@ -4,6 +4,10 @@ import type {
 } from "../../schemas/hotel.schema.js";
 import { TravelProviderError } from "../../lib/http.js";
 import {
+  applyHotelBudgetAllocation,
+  sortHotelsLowToHigh,
+} from "../../lib/budget-allocator.js";
+import {
   buildEmptyHotelResponse,
   normalizeHotelResponse,
 } from "./hotel.normalizer.js";
@@ -95,8 +99,27 @@ export class HotelService {
 
       // Stop immediately when we got listings ("ok") or a genuine completed empty search ("empty").
       if (normalized.status !== "incomplete") {
+        let hotels = normalized.hotels;
+        let warnings = normalized.warnings;
+
+        if (input.maxBudget !== undefined) {
+          const allocated = applyHotelBudgetAllocation(
+            hotels,
+            normalized.nights,
+            input.maxBudget
+          );
+          hotels = allocated.hotels;
+          if (allocated.warning) {
+            warnings = [...warnings, allocated.warning];
+          }
+        } else if (input.sort === "price") {
+          hotels = sortHotelsLowToHigh(hotels, normalized.nights);
+        }
+
         return {
           ...normalized,
+          hotels,
+          warnings,
           meta: {
             ...normalized.meta,
             creditsUsed: sawCredits ? totalCreditsUsed : null,

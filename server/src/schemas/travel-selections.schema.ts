@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { flightOptionSchema } from "./flight.schema.js";
 import { hotelOptionSchema } from "./hotel.schema.js";
+import { transportAlternativeSchema } from "../services/flights/flight-alternatives.service.js";
 
 /**
  * Persisted flight & hotel search options and user selections stored inside
@@ -18,7 +19,8 @@ export const searchStatusStateSchema = z.enum([
 
 export const flightDirectionSnapshotSchema = z.object({
   status: searchStatusStateSchema,
-  options: z.array(flightOptionSchema).max(2),
+  options: z.array(flightOptionSchema).max(4),
+  alternatives: z.array(transportAlternativeSchema).max(4).optional().default([]),
   error: z.string().nullable().default(null),
   warnings: z.array(z.string()).default([]),
   retrievedAt: z.string().nullable().default(null),
@@ -26,7 +28,7 @@ export const flightDirectionSnapshotSchema = z.object({
 
 export const hotelSearchSnapshotSchema = z.object({
   status: searchStatusStateSchema,
-  options: z.array(hotelOptionSchema).max(2),
+  options: z.array(hotelOptionSchema).max(4),
   nights: z.number().int().positive().nullable().default(null),
   error: z.string().nullable().default(null),
   warnings: z.array(z.string()).default([]),

@@ -79,6 +79,7 @@ export interface FlightSearchPayload {
   sort?: "BEST" | "CHEAPEST" | "FASTEST";
   currency?: string;
   offset?: number;
+  maxBudget?: number;
 }
 
 export interface FlightSearchResponse {
@@ -166,6 +167,7 @@ export interface HotelSearchPayload {
   priceType?: "night" | "total";
   limit?: number;
   offset?: number;
+  maxBudget?: number;
 }
 
 export interface HotelSearchResponse {
@@ -187,9 +189,21 @@ export interface HotelSearchResponse {
   };
 }
 
+export interface TransportAlternative {
+  id: string;
+  mode: "train" | "bus" | "cab" | "ferry" | "connecting_hub";
+  title: string;
+  route: string;
+  estimatedTotalCostInr: number;
+  durationText: string;
+  notes: string;
+  withinBudget: boolean;
+}
+
 export interface FlightDirectionSnapshot {
   status: SearchStatusState;
   options: FlightOption[];
+  alternatives?: TransportAlternative[];
   error: string | null;
   warnings: string[];
   retrievedAt: string | null;
@@ -218,6 +232,7 @@ export function createEmptyTravelSelections(): TripTravelSelections {
     outbound: {
       status: "idle",
       options: [],
+      alternatives: [],
       error: null,
       warnings: [],
       retrievedAt: null,
@@ -225,6 +240,7 @@ export function createEmptyTravelSelections(): TripTravelSelections {
     returnFlight: {
       status: "idle",
       options: [],
+      alternatives: [],
       error: null,
       warnings: [],
       retrievedAt: null,

@@ -2,9 +2,12 @@ import { Router } from "express";
 import {
   createTrip,
   deleteTrip,
+  fetchTripWeather,
   getMyTrips,
   getSingleTrip,
   getTripPackages,
+  rescheduleTripPlan,
+  selectTripVariant,
   updateTripTravelSelections,
 } from "../controllers/trip.controller.js";
 import { isAuth } from "../middleware/isAuth.js";
@@ -38,6 +41,24 @@ tripRouter.patch(
   "/:id/travel-selections",
   isAuth,
   updateTripTravelSelections
+);
+
+tripRouter.patch(
+  "/:id/variant",
+  isAuth,
+  selectTripVariant
+);
+
+tripRouter.get(
+  "/:id/weather",
+  isAuth,
+  fetchTripWeather
+);
+
+tripRouter.post(
+  "/:id/reschedule",
+  isAuth,
+  rescheduleTripPlan
 );
 
 

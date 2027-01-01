@@ -15,7 +15,7 @@ export const researchAgent = async (
 ): Promise<ResearchData> => {
 
   const destination = input.destination.trim().toLowerCase();
-  const cacheKey = `research:${destination}`;
+  const cacheKey = `research:v3:${destination}`;
 
   // 1. Check cached research
   const cached = await redis.get(cacheKey);
@@ -27,9 +27,9 @@ export const researchAgent = async (
 
   console.log("Generating destination research");
 
-  // 2. Search travel information
+  // 2. Search travel information (including hidden gems & local spots)
   const queries = [
-    `Tourist attractions, entry fees and travel tips in ${destination}`,
+    `Iconic and hidden gem tourist attractions, viewpoints, local markets, entry fees and travel tips in ${destination}`,
     `Accommodation, food and transportation prices in ${destination}`,
   ];
 
@@ -70,7 +70,7 @@ export const researchAgent = async (
           Generate destination research containing:
           - Summary under 100 words
           - 5-8 highlights
-          - 8-12 tourist attractions
+          - 10-14 tourist attractions (include both famous landmarks AND minute, offbeat/non-iconic local gems like viewpoints, local shrines, trails, markets, and neighborhood spots)
           - 3-5 accommodation options
           - 3-5 local food options
           - 3-5 transportation options
@@ -78,7 +78,9 @@ export const researchAgent = async (
 
           Rules:
           - Use provided search results.
-          - Include estimated prices in INR with pricing units.
+          - Include estimated prices in INR with pricing units (e.g., per night, per person, round trip).
+          - Order stays (accommodation options) strictly from lowest price to highest price in INR, covering budget, mid-range, and comfort tiers so downstream planners can allocate according to the user's budget.
+          - Order transport options (flights, trains, buses, local transit) strictly from lowest price to highest price in INR.
           - Include seasonal restrictions where relevant.
           - Do not invent places or prices.
           - Do not force item counts.

@@ -1,4 +1,6 @@
 import { fetchJson, TravelProviderError } from "../../lib/http.js";
+import { isValidImage } from "../../lib/image-url.js";
+import { imageTool } from "../../tools/image.tool.js";
 import {
   placesSearchResponseSchema,
   type DiscoveredPlace,
@@ -13,18 +15,57 @@ const WIKIPEDIA_SUMMARY_URL = "https://en.wikipedia.org/api/rest_v1/page/summary
 const CACHE_TTL_SECONDS = 21_600; // 6 hours
 const GEOAPIFY_TIMEOUT_MS = 12_000;
 const WIKI_TIMEOUT_MS = 3_500;
-const MAX_IMAGE_ENRICH = 5; // Avoid excessive external calls per search page
+const MAX_IMAGE_ENRICH = 18;
 
 const TOURIST_CATEGORIES = [
-  "tourism.attraction",
-  "tourism.sights",
+  "tourism",
   "heritage",
   "entertainment.museum",
+  "entertainment.culture",
   "natural",
   "leisure.park",
+  "leisure.picnic",
   "religion",
   "beach",
+  "building.historic",
+  "commercial.marketplace",
 ].join(",");
+
+const STATE_ALIASES: Record<string, string[]> = {
+  odisha: ["orissa"],
+  orissa: ["odisha"],
+  uttarakhand: ["uttaranchal"],
+  uttaranchal: ["uttarakhand"],
+  "jammu and kashmir": ["jammu & kashmir", "j&k"],
+  "jammu & kashmir": ["jammu and kashmir", "j&k"],
+  delhi: ["nct of delhi", "new delhi"],
+  "nct of delhi": ["delhi", "new delhi"],
+  puducherry: ["pondicherry"],
+  pondicherry: ["puducherry"],
+  "andaman and nicobar islands": ["andaman & nicobar islands", "andaman and nicobar"],
+  "andaman & nicobar islands": ["andaman and nicobar islands", "andaman and nicobar"],
+  "dadra and nagar haveli and daman and diu": ["dadra and nagar haveli", "daman and diu"],
+  telangana: ["telengana"],
+};
+
+export function stateMatchesFilter(
+  candidateState: string | null | undefined,
+  stateFilter: string | undefined
+): boolean {
+  if (!stateFilter) return true;
+  if (!candidateState) return false;
+  const normCandidate = normalizePlaceKey(candidateState);
+  const normFilter = normalizePlaceKey(stateFilter);
+  if (!normCandidate || !normFilter) return false;
+  if (normCandidate === normFilter || normCandidate.includes(normFilter) || normFilter.includes(normCandidate)) {
+    return true;
+  }
+  const aliases = STATE_ALIASES[normFilter] ?? [];
+  return aliases.some((alias) => {
+    const normAlias = normalizePlaceKey(alias);
+    return normCandidate === normAlias || normCandidate.includes(normAlias);
+  });
+}
 
 const CITY_RESULT_TYPES = new Set([
   "city",
@@ -162,21 +203,158 @@ async function fetchWikipediaThumbnail(
   }
 }
 
+async function fetchWikipediaSearchThumb(
+  placeName: string,
+  context: string,
+  fetchImpl: typeof fetch
+): Promise<string[]> {
+  try {
+    const url = new URL("https://en.wikipedia.org/w/api.php");
+    url.searchParams.set("action", "query");
+    url.searchParams.set("generator", "search");
+    url.searchParams.set("gsrsearch", `${placeName} ${context}`.trim());
+    url.searchParams.set("gsrlimit", "4");
+    url.searchParams.set("prop", "pageimages");
+    url.searchParams.set("piprop", "thumbnail");
+    url.searchParams.set("pithumbsize", "800");
+    url.searchParams.set("format", "json");
+    url.searchParams.set("origin", "*");
+
+    const res = await fetchImpl(url, {
+      headers: {
+        Accept: "application/json",
+        "User-Agent": "TrippAI/1.0 (destination-discovery)",
+      },
+      signal: AbortSignal.timeout(WIKI_TIMEOUT_MS),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          { index?: number; title?: string; thumbnail?: { source?: string } }
+        >;
+      };
+    };
+
+    const keywords = normalizePlaceKey(placeName)
+      .split(" ")
+      .filter((w) => w.length >= 3);
+    return Object.values(data.query?.pages ?? {})
+      .sort((a, b) => (a.index ?? 99) - (b.index ?? 99))
+      .filter((p) => {
+        const t = (p.title ?? "").toLowerCase();
+        return (
+          keywords.length === 0 || keywords.some((k) => t.includes(k))
+        );
+      })
+      .map((p) => p.thumbnail?.source)
+      .filter(isValidImage);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchTavilyPlaceCandidates(
+  placeName: string,
+  context: string
+): Promise<string[]> {
+  try {
+    const query = `${placeName} ${context}`.trim();
+    const res = await imageTool.invoke({ query });
+    const urls: string[] = [];
+    for (const img of res.images ?? []) {
+      const url = typeof img === "string" ? img : img?.url;
+      if (isValidImage(url) && !urls.includes(url)) {
+        urls.push(url);
+      }
+    }
+    return urls;
+  } catch {
+    return [];
+  }
+}
+
+async function resolvePlaceImage(
+  place: DiscoveredPlace,
+  fetchImpl: typeof fetch,
+  usedUrls: Set<string>
+): Promise<string | null> {
+  const pickUnused = (candidates: Array<string | null | undefined>): string | null => {
+    for (const c of candidates) {
+      if (c && isValidImage(c) && !usedUrls.has(c)) {
+        usedUrls.add(c);
+        return c;
+      }
+    }
+    return null;
+  };
+
+  const context = [place.city, place.state, place.country]
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(" ");
+  const expandedName = place.name
+    .replace(/\bWLS\b/g, "Wildlife Sanctuary")
+    .replace(/\bNP\b/g, "National Park")
+    .trim();
+
+  // 1 & 2. Check Wikipedia exact summary & keyword search concurrently
+  const [exactThumb, wikiCandidates] = await Promise.all([
+    fetchWikipediaThumbnail(expandedName, fetchImpl),
+    fetchWikipediaSearchThumb(expandedName, context, fetchImpl),
+  ]);
+  const wikiPicked = pickUnused([exactThumb, ...wikiCandidates]);
+  if (wikiPicked) return wikiPicked;
+
+  // 3. Tavily image search (handles regional temples, parks, beaches, and local spots)
+  if (process.env.TAVILY_API_KEY) {
+    const tavilyCandidates = await fetchTavilyPlaceCandidates(
+      expandedName,
+      context
+    );
+    const tavilyPicked = pickUnused(tavilyCandidates);
+    if (tavilyPicked) return tavilyPicked;
+
+    // Last-resort broader city/state fallback if obscure place returned 0 photos
+    if (place.city || place.state) {
+      const areaCandidates = await fetchTavilyPlaceCandidates(
+        place.city || place.state || "",
+        `${place.category ?? "tourism"} ${place.country ?? ""}`
+      );
+      const areaPicked = pickUnused(areaCandidates);
+      if (areaPicked) return areaPicked;
+    }
+  }
+
+  return null;
+}
+
 async function enrichImages(
   places: DiscoveredPlace[],
   fetchImpl: typeof fetch,
-  enabled: boolean
+  enabled: boolean,
+  usedUrls: Set<string> = new Set()
 ): Promise<DiscoveredPlace[]> {
   if (!enabled || places.length === 0) return places;
 
   const targets = places.slice(0, MAX_IMAGE_ENRICH);
-  const thumbs = await Promise.all(
-    targets.map((place) => fetchWikipediaThumbnail(place.name, fetchImpl))
-  );
+  const resolved = new Array<string | null>(targets.length).fill(null);
+  const batchSize = 8;
+
+  for (let i = 0; i < targets.length; i += batchSize) {
+    const batch = targets.slice(i, i + batchSize);
+    const urls = await Promise.all(
+      batch.map((place) => resolvePlaceImage(place, fetchImpl, usedUrls))
+    );
+    urls.forEach((u, idx) => {
+      resolved[i + idx] = u;
+    });
+  }
 
   return places.map((place, index) => {
-    if (index < thumbs.length && thumbs[index]) {
-      return { ...place, imageUrl: thumbs[index] };
+    if (index < resolved.length && resolved[index]) {
+      return { ...place, imageUrl: resolved[index] };
     }
     return place;
   });
@@ -205,7 +383,8 @@ async function defaultCacheSet(
 }
 
 function hasUsableBbox(
-  bbox?: GeoapifyGeocodeResult["bbox"]
+  bbox?: GeoapifyGeocodeResult["bbox"],
+  maxSpanDeg = 1.5
 ): bbox is NonNullable<GeoapifyGeocodeResult["bbox"]> {
   if (!bbox) return false;
   const { lon1, lat1, lon2, lat2 } = bbox;
@@ -221,7 +400,12 @@ function hasUsableBbox(
   const latSpan = Math.abs(lat2 - lat1);
   // Require a real city/area footprint (not a single building) and cap huge
   // regional prefectures (e.g., Tokyo Prefecture including distant islands).
-  return lonSpan >= 0.02 && latSpan >= 0.02 && lonSpan <= 1.5 && latSpan <= 1.5;
+  return (
+    lonSpan >= 0.02 &&
+    latSpan >= 0.02 &&
+    lonSpan <= maxSpanDeg &&
+    latSpan <= maxSpanDeg
+  );
 }
 
 function scoreGeocodeMatch(item: GeoapifyGeocodeResult): number {
@@ -304,8 +488,9 @@ export async function searchPlaces(
   const cacheSet = deps.cacheSet ?? defaultCacheSet;
 
   const normalizedQ = normalizePlaceKey(input.q);
-  // v3 key avoids serving older India-filtered or misranked cached entries
-  const cacheKey = `places:v3:${normalizedQ}:${input.offset}:${input.limit}`;
+  const normalizedState = input.stateFilter ? normalizePlaceKey(input.stateFilter) : "";
+  // v6 caches faster parallel Wikipedia/Tavily enrichment with WLS/NP expansion
+  const cacheKey = `places:v6:${normalizedQ}:${normalizedState}:${input.offset}:${input.limit}`;
 
   // 1. Check Redis cache
   const cachedRaw = await cacheGet(cacheKey);
@@ -411,28 +596,36 @@ export async function searchPlaces(
   const resolvedState = cleanString(match.state);
   const resolvedCountry = cleanString(match.country);
 
-  // 3. Build Geoapify Places API query (request limit + 1 to detect hasMore accurately)
+  // 3. Build Geoapify Places API query (request limit + 1, or larger pool when stateFilter is set)
+  const fetchLimit = input.stateFilter
+    ? Math.min(50, Math.max(input.limit * 3, 30))
+    : input.limit + 1;
   const placesUrl = new URL(GEOAPIFY_PLACES_URL);
   placesUrl.searchParams.set("categories", TOURIST_CATEGORIES);
   placesUrl.searchParams.set("lang", "en");
-  placesUrl.searchParams.set("limit", String(input.limit + 1));
+  placesUrl.searchParams.set("limit", String(fetchLimit));
   placesUrl.searchParams.set("offset", String(input.offset));
   placesUrl.searchParams.set("apiKey", apiKey);
 
-  if (hasUsableBbox(match.bbox)) {
+  const bboxLimit = input.stateFilter ? 15.0 : 1.5;
+  if (hasUsableBbox(match.bbox, bboxLimit)) {
     placesUrl.searchParams.set(
       "filter",
       `rect:${match.bbox.lon1},${match.bbox.lat1},${match.bbox.lon2},${match.bbox.lat2}`
     );
   } else {
-    const radiusMeters = isCity ? 20_000 : 15_000;
+    const radiusMeters = input.stateFilter ? 120_000 : isCity ? 20_000 : 15_000;
     placesUrl.searchParams.set(
       "filter",
       `circle:${match.lon},${match.lat},${radiusMeters}`
     );
   }
 
-  placesUrl.searchParams.set("bias", `proximity:${match.lon},${match.lat}`);
+  // Omit proximity bias when querying an entire state so attractions across
+  // the whole state are returned instead of tiny villages at the geographic centroid.
+  if (!input.stateFilter) {
+    placesUrl.searchParams.set("bias", `proximity:${match.lon},${match.lat}`);
+  }
 
   const placesRes = await fetchJson<{ features?: GeoapifyPlaceFeature[] }>(
     placesUrl,
@@ -442,9 +635,6 @@ export async function searchPlaces(
   const rawFeatures = Array.isArray(placesRes.data?.features)
     ? placesRes.data.features
     : [];
-
-  const hasMore = rawFeatures.length > input.limit;
-  const pageFeatures = rawFeatures.slice(0, input.limit);
 
   let primary: DiscoveredPlace | null = null;
   if (!isCity) {
@@ -462,13 +652,17 @@ export async function searchPlaces(
     };
   }
 
-  // 4. Normalize & deduplicate (also exclude primary match from nearby list)
+  const pageFeatures = input.stateFilter
+    ? rawFeatures
+    : rawFeatures.slice(0, input.limit);
+
+  // 4. Normalize & deduplicate (and strictly enforce stateFilter when present)
   const seen = new Set<string>();
   if (primary) {
     seen.add(normalizePlaceKey(primary.name));
   }
 
-  const deduped: DiscoveredPlace[] = [];
+  const filteredPool: DiscoveredPlace[] = [];
   for (let i = 0; i < pageFeatures.length; i += 1) {
     const mapped = mapFeatureToPlace(
       pageFeatures[i]!,
@@ -478,18 +672,29 @@ export async function searchPlaces(
       input.offset + i
     );
     if (!mapped) continue;
+    if (input.stateFilter && !stateMatchesFilter(mapped.state, input.stateFilter)) {
+      continue;
+    }
     const key = normalizePlaceKey(mapped.name);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    deduped.push(mapped);
+    filteredPool.push(mapped);
   }
 
-  // 5. Optional best-effort Wikipedia landmark thumbnails
+  const hasMore = input.stateFilter
+    ? filteredPool.length > input.limit
+    : rawFeatures.length > input.limit;
+  const deduped = filteredPool.slice(0, input.limit);
+
+  // 5. Multi-source unique place image enrichment
+  const usedUrls = new Set<string>();
   const [enrichedPrimary, enrichedResults] = await Promise.all([
     primary
-      ? enrichImages([primary], fetchImpl, enableImageLookup).then((arr) => arr[0] ?? primary)
+      ? enrichImages([primary], fetchImpl, enableImageLookup, usedUrls).then(
+          (arr) => arr[0] ?? primary
+        )
       : Promise.resolve(null),
-    enrichImages(deduped, fetchImpl, enableImageLookup),
+    enrichImages(deduped, fetchImpl, enableImageLookup, usedUrls),
   ]);
 
   const response = placesSearchResponseSchema.parse({

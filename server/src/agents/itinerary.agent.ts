@@ -8,6 +8,7 @@ import {
 import type { ItineraryData } from "../schemas/itinerary.schema.js";
 import type { ResearchData } from "../schemas/research.schema.js";
 import type { TripInput } from "../schemas/trip.schema.js";
+import { allocateTripBudget } from "../lib/budget-allocator.js";
 
 export const itineraryAgent = async (
   input: TripInput,
@@ -27,6 +28,13 @@ export const itineraryAgent = async (
     throw new Error("Invalid trip dates");
   }
 
+  const budgetAllocation = allocateTripBudget({
+    budget: input.budget,
+    nights,
+    hasReturnFlight: nights > 0,
+    style: input.style,
+  });
+
   // 2. Remove unnecessary source links from research
   const { sources, ...researchData } = research;
 
@@ -41,8 +49,17 @@ export const itineraryAgent = async (
 
           Generate exactly ${days} days of travel itinerary.
 
+          BUDGET ALLOCATION RULES (STRICT):
+          - Total group budget: ₹${budgetAllocation.totalBudget} INR for ${input.travellers} traveller(s).
+          - Intercity flights / round-trip transport budget cap: ₹${budgetAllocation.flightBudgetTotal} INR total (approx. ₹${budgetAllocation.outboundFlightBudget} outbound, ₹${budgetAllocation.returnFlightBudget} return).
+            Only suggest flights when economy fares fit within this transport allocation; otherwise prefer budget-friendly trains or buses from research.transport. Always prefer lowest-cost options that fit the budget.
+          - Accommodation budget cap: ₹${budgetAllocation.hotelBudgetTotal} INR total for ${nights} night(s) (max ₹${budgetAllocation.hotelPerNightBudget} INR per night).
+            Choose stays from research.stays ordered from lowest to highest price that stay within ₹${budgetAllocation.hotelPerNightBudget}/night.
+          - Food & dining budget cap: ₹${budgetAllocation.foodBudgetTotal} INR total.
+          - Local transport & activities budget cap: ₹${budgetAllocation.activitiesAndLocalBudget} INR total.
+
           Rules:
-          - Follow the budget, interests and travel style.
+          - Follow the budget allocation, interests and travel style.
           - Consider the number of travellers.
           - Include arrival and departure travel.
           - Group nearby attractions together.
@@ -65,6 +82,7 @@ export const itineraryAgent = async (
           ...input,
           days,
           nights,
+          budgetAllocation,
           research: researchData,
         }),
       },

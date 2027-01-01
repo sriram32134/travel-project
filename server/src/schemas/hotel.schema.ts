@@ -39,6 +39,7 @@ export const hotelSearchInputSchema = z
     priceType: hotelPriceTypeSchema.default("night"),
     limit: z.number().int().min(1).max(60).default(30),
     offset: z.number().int().min(0).default(0),
+    maxBudget: z.number().positive().optional(),
   })
   .refine((data) => data.checkOutDate > data.checkInDate, {
     message: "Check-out date must be after check-in date",

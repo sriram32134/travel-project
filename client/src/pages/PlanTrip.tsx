@@ -5,7 +5,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft, Sparkles, Navigation, MapPin, CalendarDays, Users, Wallet, Briefcase, LayoutGrid, PenLine,
   Minus, Plus, PiggyBank, Star, Gem, Umbrella, Mountain, Compass, Leaf, Utensils, ShoppingBag, Landmark,
-  Palette, Flower2, Moon, Plane,
+  Palette, Flower2, Moon, Plane, TriangleAlert, CheckCircle2,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { RootState } from "../redux/store";
@@ -27,7 +27,25 @@ import {
   saveTripTravelSelections,
   searchAllTravelOptions,
 } from "@/lib/travelApi";
+import {
+  allocateTravelBudget,
+  assessStartingBudget,
+  type TravelStyle,
+} from "@/lib/travelBudget";
 import type { TripTravelSelections } from "@/types/travel";
+
+function toLocalDateInput(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function addDaysToToday(offsetDays: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return toLocalDateInput(d);
+}
 
 const styles: { name: string; icon: LucideIcon }[] = [
   { name: "Budget", icon: PiggyBank },
@@ -68,14 +86,16 @@ const { user } = useSelector(
   (state: RootState) => state.auth
 );
 
+  const today = addDaysToToday(0);
+
   // all form values live in one state object
   // When arriving from a destination card (?destination=City), prefill ONLY
   // destination and leave departure (origin) empty while preserving other defaults.
   const [form, setForm] = useState({
     origin: prefillDestination ? "" : "Delhi",
     destination: prefillDestination || "Goa",
-    startDate: "2026-12-20",
-    endDate: "2026-12-24",
+    startDate: addDaysToToday(7),
+    endDate: addDaysToToday(11),
     travellers: 4,
     budget: 40000,
     style: "Comfortable",
@@ -88,7 +108,13 @@ const { user } = useSelector(
     status: "pending",
   });
 
-  const update = (key: string, value: string | number | string[]) => setForm({ ...form, [key]: value });
+  const update = (key: string, value: string | number | string[]) => {
+    if (key === "startDate" && typeof value === "string" && form.endDate < value) {
+      setForm({ ...form, startDate: value, endDate: value });
+      return;
+    }
+    setForm({ ...form, [key]: value });
+  };
 
   const toggleInterest = (name: string) =>
     update("interests", form.interests.includes(name) ? form.interests.filter((i) => i !== name) : [...form.interests, name]);
@@ -97,6 +123,23 @@ const { user } = useSelector(
   const nights = Math.round((new Date(form.endDate).getTime() - new Date(form.startDate).getTime()) / 86400000);
   const days = nights + 1;
   const perPerson = form.travellers > 0 ? Math.round(form.budget / form.travellers) : 0;
+
+  const budgetCheck = assessStartingBudget({
+    origin: form.origin,
+    destination: form.destination,
+    nights: isNaN(nights) ? 0 : Math.max(0, nights),
+    days: isNaN(days) ? 1 : Math.max(1, days),
+    travellers: form.travellers,
+    budget: form.budget,
+    style: form.style as TravelStyle,
+  });
+
+  const budgetAllocation = allocateTravelBudget({
+    budget: form.budget,
+    nights: isNaN(nights) ? 0 : Math.max(0, nights),
+    hasReturnFlight: !isNaN(nights) && nights > 0,
+    style: form.style as TravelStyle,
+  });
 
   const handleGenerate = async () => {
   if (generating) return;
@@ -107,6 +150,10 @@ const { user } = useSelector(
 
   if (!form.origin.trim() || !form.destination.trim()) {
     return setError("Please enter origin and destination.");
+  }
+
+  if (!form.startDate || form.startDate < today) {
+    return setError("Start date cannot be in the past. Please choose today or a future date.");
   }
 
   if (isNaN(nights) || nights < 0) {
@@ -134,6 +181,8 @@ const { user } = useSelector(
       startDate: form.startDate,
       endDate: form.endDate,
       travellers: form.travellers,
+      budget: form.budget,
+      style: form.style as "Budget" | "Comfortable" | "Luxury",
     })
       .then((selections) => {
         latestSelections = selections;
@@ -261,11 +310,11 @@ const { user } = useSelector(
             <div className="grid gap-4 sm:grid-cols-3">
               <div className="space-y-1.5">
                 <Label htmlFor="start">Start date</Label>
-                <Input id="start" type="date" className="bg-white/70" value={form.startDate} onChange={(e) => update("startDate", e.target.value)} />
+                <Input id="start" type="date" min={today} className="bg-white/70" value={form.startDate} onChange={(e) => update("startDate", e.target.value)} />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="end">End date</Label>
-                <Input id="end" type="date" className="bg-white/70" value={form.endDate} onChange={(e) => update("endDate", e.target.value)} />
+                <Input id="end" type="date" min={form.startDate || today} className="bg-white/70" value={form.endDate} onChange={(e) => update("endDate", e.target.value)} />
               </div>
               <div className="flex flex-col justify-center rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2 text-sm text-blue-700">
                 <span className="text-xs">Duration</span>
@@ -300,6 +349,68 @@ const { user } = useSelector(
             </div>
             <Slider min={5000} max={200000} step={1000} value={[form.budget]} onValueChange={(v) => update("budget", typeof v === "number" ? v : v[0])} />
             <p className="text-xs text-slate-500">Estimated per person: {money(perPerson)}</p>
+
+            {/* Real-time upfront budget sufficiency check */}
+            <div
+              role={budgetCheck.status === "insufficient" ? "alert" : "status"}
+              className={`rounded-2xl border p-3.5 text-xs ${
+                budgetCheck.status === "insufficient"
+                  ? "border-red-200 bg-red-50/90 text-red-900"
+                  : budgetCheck.status === "tight"
+                    ? "border-amber-200 bg-amber-50/90 text-amber-900"
+                    : "border-emerald-200 bg-emerald-50/80 text-emerald-900"
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  {budgetCheck.status === "sufficient" ? (
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  ) : (
+                    <TriangleAlert
+                      className={`mt-0.5 h-4 w-4 shrink-0 ${
+                        budgetCheck.status === "insufficient"
+                          ? "text-red-600"
+                          : "text-amber-600"
+                      }`}
+                    />
+                  )}
+                  <div className="space-y-1">
+                    <p className="font-semibold">{budgetCheck.headline}</p>
+                    <p className="leading-relaxed opacity-90">{budgetCheck.detail}</p>
+                    <p className="text-[11px] font-medium opacity-80">
+                      Allocation for {money(form.budget)}: Flights/Transport{" "}
+                      {money(budgetAllocation.flightsTotal)} ({Math.round(budgetAllocation.flightShare * 100)}%) ·
+                      Stay {money(budgetAllocation.hotelTotal)} ({Math.round(budgetAllocation.hotelShare * 100)}%) ·
+                      Food &amp; Activities {money(budgetAllocation.foodAndActivitiesTotal)}
+                    </p>
+                  </div>
+                </div>
+
+                {budgetCheck.status !== "sufficient" && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {budgetCheck.status === "tight" && form.style !== "Budget" && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => update("style", "Budget")}
+                        className="h-7 bg-white/90 text-xs"
+                      >
+                        Switch to Budget style
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => update("budget", budgetCheck.recommendedMinBudget)}
+                      className="h-7 bg-blue-600 text-xs text-white hover:bg-blue-700"
+                    >
+                      Set to {money(budgetCheck.recommendedMinBudget)}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
           </Section>
 
           <Section icon={Briefcase} title="5. Travel style">
@@ -371,6 +482,21 @@ const { user } = useSelector(
               </div>
             ))}
           </dl>
+
+          {budgetCheck.status !== "sufficient" && (
+            <div
+              className={`rounded-xl border p-3 text-xs ${
+                budgetCheck.status === "insufficient"
+                  ? "border-red-200 bg-red-50 text-red-800"
+                  : "border-amber-200 bg-amber-50 text-amber-800"
+              }`}
+            >
+              <p className="font-semibold">{budgetCheck.headline}</p>
+              <p className="mt-0.5">
+                Recommended min: {money(budgetCheck.recommendedMinBudget)} ({form.style}) · Budget tier min: {money(budgetCheck.budgetStyleMinBudget)}.
+              </p>
+            </div>
+          )}
 
           {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
 

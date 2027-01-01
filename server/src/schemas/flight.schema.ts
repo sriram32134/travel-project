@@ -50,6 +50,7 @@ export const flightSearchInputSchema = z
       .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO code")
       .default("INR"),
     offset: z.number().int().min(0).default(0),
+    maxBudget: z.number().positive().optional(),
   })
   .refine(
     (data) => !data.returnDate || data.returnDate >= data.departureDate,

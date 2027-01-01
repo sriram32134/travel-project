@@ -1,6 +1,10 @@
 import type { Request, Response } from "express";
 import { redis } from "../config/redis.js";
-import { tripInputSchema } from "../schemas/trip.schema.js";
+import {
+  rescheduleInputSchema,
+  switchVariantInputSchema,
+  tripInputSchema,
+} from "../schemas/trip.schema.js";
 import { tripTravelSelectionsSchema } from "../schemas/travel-selections.schema.js";
 
 import {
@@ -10,6 +14,9 @@ import {
   deleteUserTrip,
   getMatchingPackages,
   saveTripTravelSelections,
+  switchTripVariant,
+  getTripWeather,
+  rescheduleTrip,
 } from "../services/trip.service.js";
 
 
@@ -390,6 +397,129 @@ export const updateTripTravelSelections = async (
     return res.status(500).json({
       success: false,
       message: "Failed to save travel selections",
+    });
+  }
+};
+
+// Switch active itinerary variant (budget / balanced / relaxed)
+export const selectTripVariant = async (req: Request, res: Response) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+    const tripId = req.params.id;
+    if (typeof tripId !== "string" || !tripId) {
+      return res.status(400).json({ success: false, message: "Invalid trip ID" });
+    }
+
+    const validation = switchVariantInputSchema.safeParse(req.body);
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid itinerary variant",
+        errors: validation.error.issues,
+      });
+    }
+
+    const trip = await switchTripVariant(
+      tripId,
+      req.user.id,
+      validation.data.variantId
+    );
+    if (!trip) {
+      return res.status(404).json({ success: false, message: "Trip not found" });
+    }
+
+    try {
+      await redis.del(`trips:${req.user.id}`);
+    } catch (error) {
+      console.error("Cache delete error:", error);
+    }
+
+    return res.status(200).json({
+      success: true,
+      trip,
+    });
+  } catch (error) {
+    console.error("Switch variant error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to switch itinerary variant",
+    });
+  }
+};
+
+// Get live weather forecast for all trip dates
+export const fetchTripWeather = async (req: Request, res: Response) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+    const tripId = req.params.id;
+    if (typeof tripId !== "string" || !tripId) {
+      return res.status(400).json({ success: false, message: "Invalid trip ID" });
+    }
+
+    const weather = await getTripWeather(tripId, req.user.id);
+    if (!weather) {
+      return res.status(404).json({ success: false, message: "Trip not found" });
+    }
+
+    return res.status(200).json({
+      success: true,
+      weather,
+    });
+  } catch (error) {
+    console.error("Fetch weather error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch live weather forecast",
+    });
+  }
+};
+
+// Reschedule itinerary across all dates for flight delay or weather interruption
+export const rescheduleTripPlan = async (req: Request, res: Response) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+    const tripId = req.params.id;
+    if (typeof tripId !== "string" || !tripId) {
+      return res.status(400).json({ success: false, message: "Invalid trip ID" });
+    }
+
+    const validation = rescheduleInputSchema.safeParse(req.body);
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid reschedule parameters",
+        errors: validation.error.issues,
+      });
+    }
+
+    const result = await rescheduleTrip(tripId, req.user.id, validation.data);
+    if (!result) {
+      return res.status(404).json({ success: false, message: "Trip not found" });
+    }
+
+    try {
+      await redis.del(`trips:${req.user.id}`);
+    } catch (error) {
+      console.error("Cache delete error:", error);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Itinerary rescheduled within budget",
+      trip: result.trip,
+      weather: result.weather,
+    });
+  } catch (error) {
+    console.error("Reschedule trip error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to reschedule trip itinerary",
     });
   }
 };

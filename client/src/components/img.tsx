@@ -29,6 +29,7 @@ export default function Img({
       src={src}
       alt=""
       loading="lazy"
+      referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={`object-cover ${className}`}
     />

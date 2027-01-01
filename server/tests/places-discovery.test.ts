@@ -2,7 +2,10 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import { placesSearchQuerySchema } from "../src/schemas/places.schema.js";
-import { searchPlaces } from "../src/services/places/places.service.js";
+import {
+  searchPlaces,
+  stateMatchesFilter,
+} from "../src/services/places/places.service.js";
 import { TravelProviderError } from "../src/lib/http.js";
 
 function jsonRes(body: unknown, status = 200): Response {
@@ -338,5 +341,73 @@ describe("Places Discovery service — Worldwide Geoapify", () => {
         }),
       (err: unknown) => err instanceof TravelProviderError && err.code === "MISSING_API_KEY"
     );
+  });
+
+  it("filters results strictly to the requested state when stateFilter is set", async () => {
+    assert.equal(stateMatchesFilter("Odisha", "Orissa"), true);
+    assert.equal(stateMatchesFilter("Karnataka", "Kerala"), false);
+
+    const res = await searchPlaces(
+      placesSearchQuerySchema.parse({
+        q: "Kerala, India",
+        stateFilter: "Kerala",
+        limit: 12,
+      }),
+      {
+        apiKey: "test_key",
+        enableImageLookup: false,
+        cacheGet: async () => null,
+        cacheSet: async () => undefined,
+        fetchImpl: async (url) => {
+          const u = String(url);
+          if (u.includes("/v1/geocode/search")) {
+            return jsonRes({
+              results: [
+                {
+                  name: "Kerala",
+                  state: "Kerala",
+                  country: "India",
+                  result_type: "state",
+                  lat: 10.8505,
+                  lon: 76.2711,
+                  rank: { confidence: 0.95, importance: 0.9 },
+                },
+              ],
+            });
+          }
+          return jsonRes({
+            features: [
+              {
+                properties: {
+                  place_id: "kl_1",
+                  name: "Munnar Tea Gardens",
+                  city: "Munnar",
+                  state: "Kerala",
+                  country: "India",
+                  categories: ["tourism.sights"],
+                  lat: 10.0889,
+                  lon: 77.0595,
+                },
+              },
+              {
+                properties: {
+                  place_id: "tn_1",
+                  name: "Kanyakumari Beach",
+                  city: "Kanyakumari",
+                  state: "Tamil Nadu",
+                  country: "India",
+                  categories: ["beach"],
+                  lat: 8.0883,
+                  lon: 77.5385,
+                },
+              },
+            ],
+          });
+        },
+      }
+    );
+
+    assert.equal(res.results.length, 1);
+    assert.equal(res.results[0]?.name, "Munnar Tea Gardens");
   });
 });
